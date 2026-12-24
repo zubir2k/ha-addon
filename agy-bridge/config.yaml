@@ -1,0 +1,23 @@
+name: "Antigravity Bridge (agy-bridge)"
+version: "0.1.0"
+slug: "agy_bridge"
+description: "Runs agy CLI and agy-bridge inside HAOS for Antigravity Assist & AI Tasks."
+url: "https://github.com/zubir2k/ha-addon/tree/main/agy-bridge"
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: services
+boot: auto
+ports:
+  8766/tcp: 8766
+ports_description:
+  8766/tcp: "agy-bridge HTTP API port"
+map:
+  - homeassistant_config:rw
+options:
+  api_token: ""
+  default_model: "default"
+schema:
+  api_token: "password?"
+  default_model: "str"
