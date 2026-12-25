@@ -18,10 +18,41 @@ const DEFAULT_CONFIG_PATH = path.join(HOME, ".agy-assist-bridge.json");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DESKTOP_MODELS = new Set(["flash_lite", "flash", "pro"]);
 const VALID_BACKENDS = new Set(["auto", "desktop", "cli"]);
-const AGY_CLI_EXE = process.env.AGY_CLI_EXE || (process.platform === "win32" ? "agy.exe" : "agy");
+
+function resolveCliExe() {
+  if (process.env.AGY_CLI_EXE) return process.env.AGY_CLI_EXE;
+  if (process.platform === "win32") return "agy.exe";
+  const candidates = [
+    path.join(HOME, ".local", "bin", "agy"),
+    path.join(HOME, ".antigravity", "bin", "agy"),
+    "/opt/homebrew/bin/agy",
+    "/usr/local/bin/agy",
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || "agy";
+}
+
+function resolveLsExe() {
+  if (process.env.AGY_DESKTOP_LS_EXE) return process.env.AGY_DESKTOP_LS_EXE;
+  if (process.platform === "darwin") {
+    const macCandidates = [
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+      "/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm",
+      "/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos",
+    ];
+    return macCandidates.find((p) => fs.existsSync(p)) || macCandidates[0];
+  }
+  if (process.platform === "linux") {
+    return "/usr/share/antigravity/resources/bin/language_server";
+  }
+  return path.join(HOME, "AppData", "Local", "Programs", "antigravity", "resources", "bin", "language_server.exe");
+}
+
+const AGY_CLI_EXE = resolveCliExe();
 
 let cachedCliModels = null;
 let cachedCliModelsAt = 0;
+let cachedUsage = null;
+let cachedUsageAt = 0;
 
 function parseArgs(argv) {
   const args = { resetToken: false, port: null };
@@ -129,9 +160,7 @@ const BRAIN_DIR =
   process.env.AGY_DESKTOP_BRAIN || path.join(HOME, ".gemini", "antigravity", "brain");
 const DAEMON_DIR =
   process.env.AGY_DESKTOP_DAEMON || path.join(HOME, ".gemini", "antigravity", "daemon");
-const LS_EXE =
-  process.env.AGY_DESKTOP_LS_EXE ||
-  path.join(HOME, "AppData", "Local", "Programs", "antigravity", "resources", "bin", "language_server.exe");
+const LS_EXE = resolveLsExe();
 
 // Optional in-memory HA conversation_id -> AGY conversation UUID map when reuse_conversation is enabled.
 const sessionMap = new Map();
@@ -575,6 +604,39 @@ async function handleGenerateImage(payload) {
   };
 }
 
+async function getQuotaUsage(refresh = false) {
+  if (!refresh && cachedUsage && Date.now() - cachedUsageAt < 300000) {
+    return { ...cachedUsage, cached: true };
+  }
+  const r = await runCliProcess(["usage", "--json"], 10000);
+  if (r.code !== 0 && !r.out.trim()) {
+    throw new Error(`agy usage failed (code=${r.code}): ${r.err.trim().slice(0, 200)}`);
+  }
+  const raw = JSON.parse(r.out.trim());
+  const groups = raw?.command?.data?.groups || [];
+  const buckets = {};
+  for (const g of groups) {
+    for (const b of g.buckets || []) {
+      const id = String(b.id || "");
+      if (!id) continue;
+      const frac = Number(b.remaining_fraction);
+      buckets[id] = {
+        id,
+        group: g.name,
+        name: b.name,
+        window: b.window,
+        remaining_percent: Number.isFinite(frac) ? Math.round(frac * 1000) / 10 : null,
+        reset_time: b.reset_time || null,
+        description: b.description || null,
+      };
+    }
+  }
+  const out = { ok: true, cached: false, buckets };
+  cachedUsage = out;
+  cachedUsageAt = Date.now();
+  return out;
+}
+
 const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || "").split("?")[0];
 
@@ -604,6 +666,16 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && urlPath === "/v1/models") {
     const models = await getAvailableModels();
     return sendJson(res, 200, { models });
+  }
+
+  if (req.method === "GET" && urlPath === "/v1/usage") {
+    try {
+      const refresh = (req.url || "").includes("refresh=true");
+      const usage = await getQuotaUsage(refresh);
+      return sendJson(res, 200, usage);
+    } catch (err) {
+      return sendJson(res, 502, { ok: false, error: err.message });
+    }
   }
 
   if (req.method === "POST" && urlPath === "/v1/assist") {
