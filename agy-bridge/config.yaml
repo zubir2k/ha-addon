@@ -1,5 +1,5 @@
 name: "Antigravity Bridge (agy-bridge)"
-version: "0.1.0"
+version: "0.1.1"
 slug: "agy_bridge"
 description: "Runs agy CLI and agy-bridge inside HAOS for Antigravity Assist & AI Tasks."
 url: "https://github.com/zubir2k/ha-addon/tree/main/agy-bridge"
